@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Splat streaming: SPZ vs SOG</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.146.0/Build/Cesium/Widgets/widgets.css">
+<style>
+  :root { --line: #dfe3e8; --text: #1f2933; --muted: #66727f; --blue: #1f6feb; --bg: #f6f7f9; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font: 12px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--text); background: var(--bg); }
+  #app { display: grid; grid-template-columns: 300px 1fr; height: 100%; }
+  aside { border-right: 1px solid var(--line); background: #fff; overflow: auto; display: flex; flex-direction: column; }
+  header { padding: 10px 12px; border-bottom: 1px solid var(--line); }
+  header h1 { margin: 0; font-size: 13px; font-weight: 600; }
+  header p { margin: 2px 0 0; color: var(--muted); }
+  section { padding: 10px 12px; border-bottom: 1px solid var(--line); }
+  section h2 { margin: 0 0 6px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  label { display: block; margin: 6px 0 2px; color: var(--muted); }
+  select, button { width: 100%; font: inherit; padding: 4px 6px; border: 1px solid var(--line); border-radius: 3px; background: #fff; color: var(--text); }
+  .seg { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid var(--line); border-radius: 3px; overflow: hidden; }
+  .seg button { border: 0; border-radius: 0; padding: 5px; }
+  .seg button + button { border-left: 1px solid var(--line); }
+  .seg button.on { background: var(--blue); color: #fff; }
+  button.primary { margin-top: 8px; background: var(--blue); color: #fff; border-color: var(--blue); }
+  .kv { display: grid; grid-template-columns: 1fr auto; gap: 3px 8px; font-variant-numeric: tabular-nums; }
+  .kv span:nth-child(odd) { color: var(--muted); }
+  .kv b { font-weight: 600; text-align: right; }
+  .bar { height: 6px; background: #edf0f3; border-radius: 3px; overflow: hidden; margin-top: 6px; }
+  .bar i { display: block; height: 100%; width: 0; background: var(--blue); transition: width .2s; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align: right; padding: 3px 2px; border-bottom: 1px solid var(--line); }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--muted); font-weight: 500; }
+  td.sog { color: var(--blue); font-weight: 600; }
+  .note { color: var(--muted); margin-top: 6px; }
+  main { position: relative; }
+  #viewer { position: absolute; inset: 0; }
+  #status { position: absolute; left: 10px; top: 10px; background: rgba(255,255,255,.95); border: 1px solid var(--line); border-radius: 3px; padding: 4px 8px; }
+  .cesium-viewer-bottom, .cesium-viewer-toolbar { display: none !important; }
+</style>
+</head>
+<body>
+<div id="app">
+  <aside>
+    <header>
+      <h1>Splat streaming: SPZ vs SOG</h1>
+      <p>Same scan, two tile formats. Counters show what the browser downloads.</p>
+    </header>
+    <section>
+      <h2>Scan</h2>
+      <select id="scan"></select>
+      <label>Format</label>
+      <div class="seg" id="format"><button data-f="spz">SPZ</button><button data-f="sog" class="on">SOG</button></div>
+      <label>Simulated connection</label>
+      <select id="bw">
+        <option value="0">Unlimited (local)</option>
+        <option value="100">100 Mbit/s</option>
+        <option value="25" selected>25 Mbit/s (good 4G)</option>
+        <option value="10">10 Mbit/s</option>
+        <option value="5">5 Mbit/s</option>
+      </select>
+      <button class="primary" id="reload">Load again from scratch</button>
+    </section>
+    <section>
+      <h2>This load</h2>
+      <div class="kv">
+        <span>Downloaded</span><b id="mb">–</b>
+        <span>Tiles</span><b id="tiles">–</b>
+        <span>First splats on screen</span><b id="first">–</b>
+        <span>Fully loaded</span><b id="full">–</b>
+        <span>Decode (SOG)</span><b id="decode">–</b>
+        <span>Whole tileset on disk</span><b id="disk">–</b>
+      </div>
+      <div class="bar"><i id="progress"></i></div>
+      <div class="note" id="bwnote"></div>
+    </section>
+    <section>
+      <h2>Load history</h2>
+      <table>
+        <thead><tr><th>Format</th><th>Link</th><th>MB</th><th>Tiles</th><th>Loaded</th></tr></thead>
+        <tbody id="history"></tbody>
+      </table>
+      <div class="note">Each load starts from the same view with an empty cache. Move the camera to load more detail; the counters keep adding up.</div>
+    </section>
+  </aside>
+  <main><div id="viewer"></div><div id="status">loading…</div></main>
+</div>
+<script>window.CESIUM_BASE_URL = "https://cdn.jsdelivr.net/npm/cesium@1.146.0/Build/Cesium/";</script>
+<script src="https://cdn.jsdelivr.net/npm/cesium@1.146.0/Build/Cesium/Cesium.js"></script>
+<script src="../dist/cesium-sog.js"></script>
+<script>
+(async () => {
+  const $ = (id) => document.getElementById(id);
+  const fmtMB = (b) => (b / 1e6).toFixed(2) + " MB";
+  const fmtS = (ms) => (ms == null ? "–" : (ms / 1000).toFixed(1) + " s");
+
+  const viewer = new Cesium.Viewer("viewer", {
+    baseLayer: false, globe: false, skyBox: false, skyAtmosphere: false,
+    animation: false, timeline: false, baseLayerPicker: false, geocoder: false, homeButton: false,
+    sceneModePicker: false, navigationHelpButton: false, fullscreenButton: false,
+    infoBox: false, selectionIndicator: false,
+  });
+  viewer.scene.backgroundColor = Cesium.Color.fromCssColorString("#eef1f4");
+
+  const { scans, mbps } = await (await fetch("/api/scans", { cache: "no-store" })).json();
+  if (!scans.length) { $("status").textContent = "No scans in the data folder."; return; }
+  for (const s of scans) $("scan").add(new Option(s.name, s.name));
+  const wanted = new URLSearchParams(location.search).get("scan");
+  if (wanted && scans.some((s) => s.name === wanted)) $("scan").value = wanted;
+  $("bw").value = String(mbps || $("bw").value);
+
+  let format = "sog";
+  for (const b of $("format").children) b.onclick = () => {
+    format = b.dataset.f;
+    for (const x of $("format").children) x.classList.toggle("on", x === b);
+    load();
+  };
+  $("scan").onchange = load;
+  $("bw").onchange = load;
+  $("reload").onclick = load;
+
+  // ---- byte counting: every completed download under /data/ for this load
+  let run = null;
+  new PerformanceObserver((list) => {
+    for (const e of list.getEntries()) {
+      if (!run || !e.name.includes(`/data/${run.scan}/${run.format}/`) || e.startTime < run.t0) continue;
+      run.bytes += e.encodedBodySize || e.transferSize || 0;
+      if (e.name.endsWith(".glb")) run.tiles++;
+    }
+  }).observe({ type: "resource", buffered: false });
+  performance.setResourceTimingBufferSize(100000);
+
+  let tileset = null;
+  const decode0 = { ms: 0, tiles: 0 };
+
+  async function load() {
+    const scan = scans.find((s) => s.name === $("scan").value);
+    if (!scan.formats[format]) { $("status").textContent = `${scan.name} has no ${format.toUpperCase()} tiles`; return; }
+    if (run && !run.done) finish(true);
+    await fetch(`/api/bandwidth?mbps=${$("bw").value}`);
+    if (tileset) { viewer.scene.primitives.remove(tileset); tileset = null; }
+    await new Promise((r) => setTimeout(r, 100));
+
+    decode0.ms = CesiumSog.stats.decodeMs; decode0.tiles = CesiumSog.stats.tiles;
+    run = { scan: scan.name, format, bw: Number($("bw").value), t0: performance.now(),
+            bytes: 0, tiles: 0, first: null, full: null, done: false, disk: scan.formats[format].bytes };
+    $("disk").textContent = fmtMB(run.disk) + ` (${scan.formats[format].files} files)`;
+    $("bwnote").textContent = run.bw ? `Downloads are limited to ${run.bw} Mbit/s by the local server.` : "No download limit: local disk speed.";
+    $("status").textContent = `Loading ${scan.name} as ${format.toUpperCase()}…`;
+
+    tileset = await Cesium.Cesium3DTileset.fromUrl(`/data/${encodeURIComponent(scan.name)}/${format}/tileset.json`);
+    tileset.dynamicScreenSpaceError = false;
+    tileset.foveatedScreenSpaceError = false;
+    tileset.tileFailed.addEventListener((e) => console.error("tile failed", e.url, e.message));
+    viewer.scene.primitives.add(tileset);
+    const bs = tileset.boundingSphere;
+    viewer.camera.lookAt(bs.center, new Cesium.HeadingPitchRange(0, Cesium.Math.toRadians(-35), bs.radius * 1.4));
+    viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
+  }
+
+  function finish(aborted) {
+    run.done = true;
+    const row = document.createElement("tr");
+    row.innerHTML = `<td class="${run.format}">${run.format.toUpperCase()}${aborted ? "*" : ""}</td>` +
+      `<td>${run.bw ? run.bw + " Mb" : "local"}</td><td>${(run.bytes / 1e6).toFixed(1)}</td>` +
+      `<td>${run.tiles}</td><td>${fmtS(run.full)}</td>`;
+    $("history").prepend(row);
+  }
+
+  // ---- per-frame: progress, first splats, fully loaded (idle for 30 frames)
+  let calm = 0;
+  viewer.scene.postRender.addEventListener(() => {
+    if (!run || !tileset) return;
+    const st = tileset.statistics;
+    const now = performance.now() - run.t0;
+    if (run.first == null && st.numberOfTilesWithContentReady > 0) run.first = now;
+    const idle = tileset.tilesLoaded && st.numberOfPendingRequests === 0 && st.numberOfTilesProcessing === 0;
+    calm = idle ? calm + 1 : 0;
+    if (!run.done && calm >= 30 && run.tiles > 0) { run.full = now; finish(false); }
+    const dTiles = CesiumSog.stats.tiles - decode0.tiles, dMs = CesiumSog.stats.decodeMs - decode0.ms;
+    $("mb").textContent = fmtMB(run.bytes);
+    $("tiles").textContent = String(run.tiles);
+    $("first").textContent = fmtS(run.first);
+    $("full").textContent = run.done ? fmtS(run.full) : "loading…";
+    $("decode").textContent = run.format === "sog" && dTiles ? `${dTiles} tiles, ${(dMs / dTiles / 1000).toFixed(2)} s each (background)` : "–";
+    $("progress").style.width = Math.min(100, (100 * run.bytes) / run.disk).toFixed(1) + "%";
+    $("status").textContent = run.done
+      ? `${run.scan} · ${run.format.toUpperCase()} · ${fmtMB(run.bytes)} in ${fmtS(run.full)}`
+      : `Loading ${run.format.toUpperCase()}… ${fmtMB(run.bytes)}`;
+  });
+
+  load();
+})().catch((e) => { document.getElementById("status").textContent = "Error: " + e.message; console.error(e); });
+</script>
+</body>
+</html>

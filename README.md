@@ -49,3 +49,13 @@ both ways in CesiumJS, side by side, and reports sizes, decode time and PSNR.
 - Decoding runs in web workers (2 by default; `installSogSupport(Cesium, { workers: 0 })` keeps it on the main thread).
 - CesiumJS picks its splat loader from tileset.json; the plugin makes a tileset that requires the SOG
   extension count as requiring SPZ, so converted tilesets load as splats.
+
+## Demo
+
+```sh
+node demo/serve.mjs --data <folder> --open
+```
+
+`<folder>` holds one sub-folder per scan with `spz/` and `sog/` tilesets. The page switches between
+the two formats, can simulate a slower connection, and counts the bytes and tiles each load downloads.
+On Windows, `demo\start-demo.bat <folder>` does the same.
