@@ -13,8 +13,9 @@ import path from "node:path";
 const args = process.argv.slice(2);
 const flag = (k) => args.includes(k);
 const opt = (k, d) => (args.includes(k) ? args[args.indexOf(k) + 1] : d);
-const [spzDir, sogDir] = args.filter((a, i) => !a.startsWith("--") && !(i > 0 && args[i - 1] === "--out"));
-if (!spzDir || !sogDir) { console.error("usage: node compare/run.mjs <spz dir> <sog dir> [--out dir] [--headed]"); process.exit(2); }
+const valued = ["--out", "--cesium", "--spz-version"];
+const [spzDir, sogDir] = args.filter((a, i) => !a.startsWith("--") && !(i > 0 && valued.includes(args[i - 1])));
+if (!spzDir || !sogDir) { console.error("usage: node compare/run.mjs <spz dir> <sog dir> [--out dir] [--cesium 1.146.0] [--spz-version 3|2] [--headed]"); process.exit(2); }
 const outDir = path.resolve(opt("--out", "compare/results"));
 fs.mkdirSync(outDir, { recursive: true });
 
@@ -44,7 +45,7 @@ const browser = await chromium.launch({
 });
 const page = await browser.newPage({ viewport: { width: 1600, height: 760 } });
 page.on("console", (m) => { if (m.type() === "error") console.log("  page error:", m.text()); });
-await page.goto(`${base}/compare/index.html?spz=${base}/spz/tileset.json&sog=${base}/sog/tileset.json&cesium=${opt("--cesium", "1.146.0")}`);
+await page.goto(`${base}/compare/index.html?spz=${base}/spz/tileset.json&sog=${base}/sog/tileset.json&cesium=${opt("--cesium", "1.146.0")}&spzVersion=${opt("--spz-version", "3")}`);
 await page.waitForFunction(() => window.ready || window.loadError, null, { timeout: 120000 });
 const err = await page.evaluate(() => window.loadError);
 if (err) { console.error(err); process.exit(1); }
