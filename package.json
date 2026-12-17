@@ -1,0 +1,24 @@
+{
+  "name": "cesium-sog",
+  "version": "0.1.0",
+  "description": "Load SOG-compressed Gaussian splat 3D Tiles in CesiumJS",
+  "type": "module",
+  "main": "src/cesium-sog.js",
+  "exports": {
+    ".": "./src/cesium-sog.js",
+    "./transcode": "./src/transcode.js"
+  },
+  "bin": { "cesium-sog": "bin/cesium-sog.mjs" },
+  "files": ["src", "bin", "dist", "spec"],
+  "scripts": {
+    "build": "esbuild src/cesium-sog-global.js --bundle --format=iife --outfile=dist/cesium-sog.js && esbuild src/cesium-sog-global.js --bundle --minify --format=iife --outfile=dist/cesium-sog.min.js",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@playcanvas/splat-transform": "^3.13.1"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  },
+  "private": true
+}

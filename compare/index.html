@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>cesium-sog: SPZ vs SOG</title>
+<style>
+  html, body { margin: 0; height: 100%; font: 13px system-ui, sans-serif; background: #f4f5f7; color: #1d2330; }
+  #bar { padding: 6px 10px; border-bottom: 1px solid #d5d9e0; display: flex; gap: 16px; align-items: center; }
+  #views { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; height: calc(100% - 64px); background: #d5d9e0; }
+  .pane { position: relative; background: #000; }
+  .pane > div { position: absolute; inset: 0; }
+  .label { position: absolute; left: 8px; top: 8px; z-index: 5; background: rgba(255,255,255,.9); padding: 2px 6px; border-radius: 3px; }
+  #stats { padding: 4px 10px; white-space: pre; font: 12px ui-monospace, monospace; }
+  .cesium-viewer-bottom, .cesium-viewer-toolbar { display: none !important; }
+</style>
+</head>
+<body>
+<div id="bar"><b>SPZ (left) vs SOG (right)</b><span>Drag either view; both cameras follow.</span></div>
+<div id="views">
+  <div class="pane"><span class="label">SPZ</span><div id="a"></div></div>
+  <div class="pane"><span class="label">SOG</span><div id="b"></div></div>
+</div>
+<div id="stats">loading…</div>
+<script>
+  // ?spz=<tileset.json url>&sog=<tileset.json url>&cesium=1.146.0
+  const q = new URLSearchParams(location.search);
+  const ver = q.get("cesium") || "1.146.0";
+  window.CESIUM_BASE_URL = `https://cdn.jsdelivr.net/npm/cesium@${ver}/Build/Cesium/`;
+  document.write(`<link rel="stylesheet" href="${CESIUM_BASE_URL}Widgets/widgets.css">`);
+  document.write(`<script src="${CESIUM_BASE_URL}Cesium.js"><\/script>`);
+</script>
+<script src="../dist/cesium-sog.js"></script>
+<script>
+(async () => {
+  const q = new URLSearchParams(location.search);
+  const statsEl = document.getElementById("stats");
+  const mk = (id) => new Cesium.Viewer(id, {
+    baseLayer: false, globe: false, skyBox: false, skyAtmosphere: false,
+    animation: false, timeline: false, baseLayerPicker: false, geocoder: false,
+    homeButton: false, sceneModePicker: false, navigationHelpButton: false,
+    fullscreenButton: false, infoBox: false, selectionIndicator: false,
+    contextOptions: { webgl: { preserveDrawingBuffer: true } },
+  });
+  const va = mk("a"), vb = mk("b");
+  for (const v of [va, vb]) v.scene.backgroundColor = Cesium.Color.BLACK;
+
+  const t0 = performance.now();
+  const [ta, tb] = await Promise.all([
+    Cesium.Cesium3DTileset.fromUrl(q.get("spz")),
+    Cesium.Cesium3DTileset.fromUrl(q.get("sog")),
+  ]);
+  va.scene.primitives.add(ta);
+  vb.scene.primitives.add(tb);
+
+  // B follows A, and A follows B
+  let syncing = false;
+  const follow = (from, to) => from.camera.changed.addEventListener(() => {
+    if (syncing) return;
+    syncing = true;
+    to.camera.setView({ destination: from.camera.positionWC.clone(),
+      orientation: { direction: from.camera.directionWC.clone(), up: from.camera.upWC.clone() } });
+    syncing = false;
+  });
+  for (const v of [va, vb]) v.camera.percentageChanged = 0.001;
+  follow(va, vb); follow(vb, va);
+
+  const bs = ta.boundingSphere;
+  window.setView = (headingDeg, pitchDeg, rangeScale) => {
+    for (const v of [va, vb]) {
+      v.camera.lookAt(bs.center, new Cesium.HeadingPitchRange(
+        Cesium.Math.toRadians(headingDeg), Cesium.Math.toRadians(pitchDeg), bs.radius * rangeScale));
+      v.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
+    }
+  };
+  window.setView(0, -35, 1.4);
+
+  // resolves once both tilesets have nothing left to load and a few frames have drawn
+  window.settle = async () => {
+    const frames = (n) => new Promise((r) => {
+      let k = 0;
+      const f = () => (++k >= n ? r() : requestAnimationFrame(f));
+      requestAnimationFrame(f);
+    });
+    for (let i = 0; i < 600; i++) {
+      await frames(5);
+      if (ta.tilesLoaded && tb.tilesLoaded) break;
+    }
+    await frames(30);
+  };
+
+  const pixels = (viewer) => {
+    viewer.render();
+    const c = viewer.scene.canvas;
+    const tmp = document.createElement("canvas");
+    tmp.width = c.width; tmp.height = c.height;
+    const g = tmp.getContext("2d");
+    g.drawImage(c, 0, 0);
+    return { data: g.getImageData(0, 0, c.width, c.height).data, w: c.width, h: c.height, canvas: tmp };
+  };
+
+  // PSNR over the image, plus a side by side + 4x difference picture
+  window.compareViews = () => {
+    const A = pixels(va), B = pixels(vb);
+    const w = Math.min(A.w, B.w), h = Math.min(A.h, B.h);
+    let se = 0, nz = 0;
+    const out = document.createElement("canvas");
+    out.width = w * 3; out.height = h;
+    const g = out.getContext("2d");
+    g.drawImage(A.canvas, 0, 0); g.drawImage(B.canvas, w, 0);
+    const diff = g.createImageData(w, h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const ia = (y * A.w + x) * 4, ib = (y * B.w + x) * 4, o = (y * w + x) * 4;
+      let lit = false;
+      for (let k = 0; k < 3; k++) {
+        const d = A.data[ia + k] - B.data[ib + k];
+        se += d * d;
+        diff.data[o + k] = Math.min(255, Math.abs(d) * 4);
+        if (A.data[ia + k] > 8 || B.data[ib + k] > 8) lit = true;
+      }
+      diff.data[o + 3] = 255;
+      if (lit) nz++;
+    }
+    g.putImageData(diff, 2 * w, 0);
+    const mse = se / (w * h * 3);
+    return { psnr: mse ? 10 * Math.log10(255 * 255 / mse) : Infinity,
+             coverage: nz / (w * h), width: w, height: h, image: out.toDataURL("image/png") };
+  };
+
+  const show = () => {
+    const s = CesiumSog.stats;
+    statsEl.textContent =
+      `SOG tiles decoded ${s.tiles}, ${(s.sogBytes / 1e6).toFixed(2)} MB, ` +
+      `decode ${s.decodeMs.toFixed(0)} ms total (${(s.decodeMs / Math.max(1, s.tiles)).toFixed(0)} ms/tile)\n` +
+      `WebGL: ${window.webglRenderer || ""}`;
+  };
+  const gl = va.scene.context._gl;
+  const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+  window.webglRenderer = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+  setInterval(show, 500);
+  window.ready = true;
+  window.loadMs = performance.now() - t0;
+})().catch((e) => { document.getElementById("stats").textContent = "error: " + e; window.loadError = String(e.stack || e); });
+</script>
+</body>
+</html>
