@@ -46,4 +46,6 @@ both ways in CesiumJS, side by side, and reports sizes, decode time and PSNR.
 - Splat tiles only: SOG re-orders splats, so tiles with per-splat data outside SPZ (feature IDs) are
   copied unchanged.
 - SH up to degree 3 (CesiumJS's limit). SOG v3 opacity above 1 is clamped.
-- Decoding runs on the main thread.
+- Decoding runs in web workers (2 by default; `installSogSupport(Cesium, { workers: 0 })` keeps it on the main thread).
+- CesiumJS picks its splat loader from tileset.json; the plugin makes a tileset that requires the SOG
+  extension count as requiring SPZ, so converted tilesets load as splats.

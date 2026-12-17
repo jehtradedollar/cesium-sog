@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
 import { execFileSync } from "node:child_process";
 import { WebPCodec } from "@playcanvas/splat-transform";
@@ -15,7 +16,7 @@ import { readGlb, writeGlb, bufferViewBytes } from "../src/glb.js";
 import { SOG_EXT, SPZ_EXT } from "../src/extension.js";
 import { sogGlbToSpzGlb, hasSogExtension } from "../src/transcode.js";
 
-const here = path.dirname(new URL(import.meta.url).pathname);
+const here = path.dirname(fileURLToPath(import.meta.url));
 const cli = path.join(here, "..", "bin", "cesium-sog.mjs");
 
 function synthetic(n, shDegree) {

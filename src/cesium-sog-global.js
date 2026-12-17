@@ -5,6 +5,10 @@ import { installSogSupport, transcodeIfSog, decodeWebp, sogStats } from "./cesiu
 const api = { installSogSupport, transcodeIfSog, decodeWebp, stats: sogStats };
 globalThis.CesiumSog = api;
 if (globalThis.Cesium) {
-  const v = Number(new URLSearchParams(globalThis.location?.search ?? "").get("spzVersion")) || undefined;
-  installSogSupport(globalThis.Cesium, { spzVersion: v });
+  // page URL may tune it: ?spzVersion=2 and/or ?sogWorkers=0
+  const q = new URLSearchParams(globalThis.location?.search ?? "");
+  const opts = {};
+  if (q.get("spzVersion")) opts.spzVersion = Number(q.get("spzVersion"));
+  if (q.get("sogWorkers") !== null) opts.workers = Number(q.get("sogWorkers"));
+  installSogSupport(globalThis.Cesium, opts);
 }

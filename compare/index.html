@@ -49,6 +49,17 @@
     Cesium.Cesium3DTileset.fromUrl(q.get("spz")),
     Cesium.Cesium3DTileset.fromUrl(q.get("sog")),
   ]);
+  window.tileFailures = [];
+  for (const [name, t] of [["SPZ", ta], ["SOG", tb]]) {
+    // same refinement rules on both sides, so they reach the same detail
+    t.dynamicScreenSpaceError = false;
+    t.foveatedScreenSpaceError = false;
+    t.tileFailed.addEventListener((e) => {
+      const msg = `${name} tile failed: ${e.url}: ${e.message}`;
+      window.tileFailures.push(msg);
+      console.error(msg);
+    });
+  }
   va.scene.primitives.add(ta);
   vb.scene.primitives.add(tb);
 
@@ -81,11 +92,15 @@
       const f = () => (++k >= n ? r() : requestAnimationFrame(f));
       requestAnimationFrame(f);
     });
-    for (let i = 0; i < 600; i++) {
-      await frames(5);
-      if (ta.tilesLoaded && tb.tilesLoaded) break;
+    // idle = loaded, nothing pending or processing; both sides must stay idle
+    // for 60 frames in a row (tilesLoaded alone flips true between requests)
+    const idle = (t) => t.tilesLoaded && t.statistics.numberOfPendingRequests === 0 &&
+      t.statistics.numberOfTilesProcessing === 0;
+    let calm = 0;
+    for (let i = 0; i < 3000 && calm < 60; i++) {
+      await frames(1);
+      calm = idle(ta) && idle(tb) ? calm + 1 : 0;
     }
-    await frames(30);
   };
 
   const pixels = (viewer) => {
@@ -122,14 +137,17 @@
     }
     g.putImageData(diff, 2 * w, 0);
     const mse = se / (w * h * 3);
+    const st = (t) => ({ selected: t.statistics.selected, visited: t.statistics.visited,
+      loadedTiles: t.statistics.numberOfTilesWithContentReady });
     return { psnr: mse ? 10 * Math.log10(255 * 255 / mse) : Infinity,
+             failures: window.tileFailures.slice(), detail: { spz: st(ta), sog: st(tb) },
              coverage: nz / (w * h), width: w, height: h, image: out.toDataURL("image/png") };
   };
 
   const show = () => {
     const s = CesiumSog.stats;
     statsEl.textContent =
-      `SOG tiles decoded ${s.tiles}, ${(s.sogBytes / 1e6).toFixed(2)} MB, ` +
+      `SOG tiles decoded ${s.tiles} (${s.errors} errors), ${(s.sogBytes / 1e6).toFixed(2)} MB, ` +
       `decode ${s.decodeMs.toFixed(0)} ms total (${(s.decodeMs / Math.max(1, s.tiles)).toFixed(0)} ms/tile)\n` +
       `WebGL: ${window.webglRenderer || ""}`;
   };

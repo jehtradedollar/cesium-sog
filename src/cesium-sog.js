@@ -11,75 +11,99 @@
 // glTF it already reads. The download is the small SOG file; the SPZ copy only
 // exists in memory (stored gzip, no compression work).
 
-import { SOG_EXT } from "./extension.js";
+import { SOG_EXT, SPZ_EXT } from "./extension.js";
 import { hasSogExtension, sogGlbToSpzGlb } from "./transcode.js";
+import { decodeWebp, inflateRaw } from "./browser-io.js";
 
-// ------------------------------------------------------------- WebP pixels
-
-let gl = null;
-
-function getGl() {
-  if (gl && !gl.isContextLost()) return gl;
-  const canvas = typeof OffscreenCanvas !== "undefined"
-    ? new OffscreenCanvas(1, 1) : document.createElement("canvas");
-  gl = canvas.getContext("webgl2", { premultipliedAlpha: false, antialias: false, depth: false });
-  if (!gl) throw new Error("cesium-sog: WebGL2 is needed to read SOG images");
-  return gl;
-}
-
-/**
- * Decode a lossless WebP to exact RGBA bytes. A 2D canvas would premultiply
- * alpha, which corrupts SOG data (alpha holds opacity and rotation tags), so
- * the image goes through a WebGL texture with premultiplication and colour
- * conversion off, and is read back from a framebuffer.
- */
-export async function decodeWebp(bytes) {
-  const bmp = await createImageBitmap(new Blob([bytes], { type: "image/webp" }), {
-    premultiplyAlpha: "none", colorSpaceConversion: "none",
-  });
-  const g = getGl();
-  const { width, height } = bmp;
-  const tex = g.createTexture();
-  g.bindTexture(g.TEXTURE_2D, tex);
-  g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-  g.pixelStorei(g.UNPACK_COLORSPACE_CONVERSION_WEBGL, g.NONE);
-  g.pixelStorei(g.UNPACK_FLIP_Y_WEBGL, false);
-  g.texImage2D(g.TEXTURE_2D, 0, g.RGBA8, g.RGBA, g.UNSIGNED_BYTE, bmp);
-  bmp.close?.();
-  const fb = g.createFramebuffer();
-  g.bindFramebuffer(g.FRAMEBUFFER, fb);
-  g.framebufferTexture2D(g.FRAMEBUFFER, g.COLOR_ATTACHMENT0, g.TEXTURE_2D, tex, 0);
-  const rgba = new Uint8Array(width * height * 4);
-  g.pixelStorei(g.PACK_ALIGNMENT, 1);
-  g.readPixels(0, 0, width, height, g.RGBA, g.UNSIGNED_BYTE, rgba);
-  g.bindFramebuffer(g.FRAMEBUFFER, null);
-  g.deleteFramebuffer(fb);
-  g.deleteTexture(tex);
-  return { rgba, width, height };
-}
-
-async function inflateRaw(bytes) {
-  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
-}
+export { decodeWebp };
 
 // ------------------------------------------------------------- install
 
-const stats = { tiles: 0, sogBytes: 0, decodeMs: 0 };
-const settings = { spzVersion: 3 };
+const stats = { tiles: 0, sogBytes: 0, decodeMs: 0, errors: 0 };
+const settings = {
+  spzVersion: 3,
+  workers: Math.max(1, Math.min(4, ((typeof navigator !== "undefined" && navigator.hardwareConcurrency) || 4) >> 1)),
+};
+
+// ------------------------------------------------------------- workers
+
+/* global __CESIUM_SOG_WORKER__ */
+let pool = null;
+let nextId = 1;
+const pending = new Map();
+
+function createWorker() {
+  if (typeof __CESIUM_SOG_WORKER__ !== "undefined") {
+    // script-tag bundle: the worker code is inlined at build time
+    const url = URL.createObjectURL(new Blob([__CESIUM_SOG_WORKER__], { type: "text/javascript" }));
+    return new Worker(url);
+  }
+  return new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
+}
+
+function getPool() {
+  if (pool !== null) return pool;
+  pool = [];
+  if (!settings.workers || typeof Worker === "undefined" || typeof OffscreenCanvas === "undefined") return pool;
+  try {
+    for (let i = 0; i < settings.workers; i++) {
+      const w = createWorker();
+      w.busy = 0;
+      w.onmessage = (e) => {
+        const job = pending.get(e.data.id);
+        if (!job) return;
+        pending.delete(e.data.id);
+        w.busy--;
+        if (e.data.error) job.reject(new Error(e.data.error));
+        else job.resolve(e.data.buffer);
+      };
+      w.onerror = (e) => { console.warn("cesium-sog: worker failed, decoding on the main thread", e.message); pool = []; };
+      pool.push(w);
+    }
+  } catch (e) {
+    console.warn("cesium-sog: no workers, decoding on the main thread", e);
+    pool = [];
+  }
+  return pool;
+}
+
+function decodeInWorker(arrayBuffer) {
+  const workers = getPool();
+  if (!workers.length) return null;
+  const w = workers.reduce((a, b) => (b.busy < a.busy ? b : a));
+  const id = nextId++;
+  w.busy++;
+  return new Promise((resolve, reject) => {
+    pending.set(id, { resolve, reject });
+    w.postMessage({ id, buffer: arrayBuffer, spzVersion: settings.spzVersion }, [arrayBuffer]);
+  });
+}
+
+async function decodeOnMainThread(arrayBuffer) {
+  const out = await sogGlbToSpzGlb(new Uint8Array(arrayBuffer), {
+    decodeImage: decodeWebp, inflateRaw, spzVersion: settings.spzVersion,
+  });
+  return out.byteOffset === 0 && out.byteLength === out.buffer.byteLength ? out.buffer : out.slice().buffer;
+}
 
 /** Transcode one tile payload if it is a SOG glTF; otherwise return it unchanged. */
 export async function transcodeIfSog(arrayBuffer) {
   if (!(arrayBuffer instanceof ArrayBuffer)) return arrayBuffer;
-  const bytes = new Uint8Array(arrayBuffer);
-  if (!hasSogExtension(bytes)) return arrayBuffer;
+  if (!hasSogExtension(new Uint8Array(arrayBuffer))) return arrayBuffer;
   const t0 = performance.now();
-  const out = await sogGlbToSpzGlb(bytes, { decodeImage: decodeWebp, inflateRaw, spzVersion: settings.spzVersion });
+  const size = arrayBuffer.byteLength;
+  let out;
+  try {
+    out = await (decodeInWorker(arrayBuffer) ?? decodeOnMainThread(arrayBuffer));
+  } catch (e) {
+    stats.errors++;
+    console.error("cesium-sog: could not decode SOG tile", e);
+    throw e;
+  }
   stats.tiles++;
-  stats.sogBytes += bytes.byteLength;
+  stats.sogBytes += size;
   stats.decodeMs += performance.now() - t0;
-  return out.byteOffset === 0 && out.byteLength === out.buffer.byteLength
-    ? out.buffer : out.slice().buffer;
+  return out;
 }
 
 /**
@@ -87,13 +111,23 @@ export async function transcodeIfSog(arrayBuffer) {
  * than once. Returns a stats object (tiles decoded, bytes, decode time).
  * options.spzVersion: SPZ version handed to CesiumJS (3, or 2 for builds
  * whose SPZ decoder predates version 3).
+ * options.workers: number of decode workers (0 decodes on the main thread).
  */
 export function installSogSupport(Cesium, options = {}) {
   if (options.spzVersion) settings.spzVersion = options.spzVersion;
+  if (options.workers !== undefined) settings.workers = options.workers;
   if (Cesium.__cesiumSog) return stats;
   Cesium.__cesiumSog = true;
-  if (Cesium.Cesium3DTileset?.supportedExtensions) {
-    Cesium.Cesium3DTileset.supportedExtensions[SOG_EXT] = true;
+  const Tileset = Cesium.Cesium3DTileset;
+  if (Tileset?.supportedExtensions) Tileset.supportedExtensions[SOG_EXT] = true;
+  // CesiumJS picks its splat loader from tileset.json: a tileset must require
+  // KHR_gaussian_splatting and the SPZ extension. Tiles reach it as SPZ, so a
+  // tileset that requires the SOG extension counts as requiring SPZ.
+  const isRequired = Tileset?.prototype?.isGltfExtensionRequired;
+  if (isRequired) {
+    Tileset.prototype.isGltfExtensionRequired = function (name) {
+      return isRequired.call(this, name) || (name === SPZ_EXT && isRequired.call(this, SOG_EXT));
+    };
   }
   const proto = Cesium.Resource.prototype;
   const original = proto.fetchArrayBuffer;

@@ -11,7 +11,7 @@
   "bin": { "cesium-sog": "bin/cesium-sog.mjs" },
   "files": ["src", "bin", "dist", "spec"],
   "scripts": {
-    "build": "esbuild src/cesium-sog-global.js --bundle --format=iife --outfile=dist/cesium-sog.js && esbuild src/cesium-sog-global.js --bundle --minify --format=iife --outfile=dist/cesium-sog.min.js",
+    "build": "node build.mjs",
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
